@@ -1,4 +1,4 @@
-# Distributed Node Orchestration Framework
+# Xploit - Distributed Node Orchestration Framework
 
 A modular Python framework for centralized command-and-control orchestration of remote tasking agents. Built for **DevOps automation** and **security research**.
 
@@ -6,98 +6,75 @@ A modular Python framework for centralized command-and-control orchestration of 
 
 ## Architecture
 
-```
-┌──────────────────────┐         ┌──────────────────────┐
-│   Generator          │         │   Controller         │
-│   (Provisioner)      │         │   (Server)           │
-│                      │         │                      │
-│  Reads template ───► │         │  asyncio TCP server  │
-│  Injects IP:PORT     │         │  Interactive CLI      │
-│  Outputs agent .py   │         │  Multi-agent mgmt    │
-└──────────────────────┘         └──────────┬───────────┘
-                                            │ TCP (Base64)
-                        ┌───────────────────┼───────────────────┐
-                        │                   │                   │
-               ┌────────▼──────┐   ┌────────▼──────┐   ┌───────▼───────┐
-               │  Agent 1      │   │  Agent 2      │   │  Agent N      │
-               │  recv → exec  │   │  recv → exec  │   │  recv → exec  │
-               │  → send       │   │  → send       │   │  → send       │
-               └───────────────┘   └───────────────┘   └───────────────┘
-```
+Xploit uses a modern, single-file V8 architecture (`main.py`) which acts as both the C2 server and the payload generator. 
 
-## Directory Structure
+The framework leverages an asynchronous FastAPI backend to manage agent sessions, track state via `X-Session-ID` headers, and provide a seamless interactive command shell. All agent communication is HTTP/Base64 encoded to bypass basic network filters.
 
-```
-├── server/
-│   └── controller.py          # Centralized control server
-├── agent_templates/
-│   └── agent_template.py      # Tasking agent template (with placeholders)
-├── generator/
-│   └── generate.py            # Provisioner that bakes in connection details
-└── README.md
+```text
+┌─────────────────────────┐         ┌─────────────────────────┐
+│     Attacker Node       │         │       Target Node       │
+│                         │         │                         │
+│  1. Run main.py         │────────►│  4. Run generated       │
+│  2. Input IP/Port       │         │     PowerShell payload  │
+│  3. Copy Payload        │◄────────│  5. Call home (HTTP)    │
+│                         │         │                         │
+└────────────┬────────────┘         └────────────┬────────────┘
+             │                                   │
+             │           HTTP (Base64)           │
+             └───────────────────────────────────┘
 ```
 
 ---
 
-## Quick Start
+## Quick Start / Usage Roadmap
 
-### 1. Generate a Tasking Agent
+### 1. Start the Controller & Generate Payload
 
-```bash
-cd generator
-python generate.py --host <CONTROLLER_IP> --port <PORT>
-# Example:
-python generate.py --host 192.168.1.10 --port 4444
-```
-
-This reads `agent_templates/agent_template.py`, replaces the `<<HOST>>` and `<<PORT>>` placeholders, and writes `generated_agent.py`.
-
-### 2. Start the Controller
+Run the primary server on your host machine (Linux/Windows/macOS). `main.py` requires Python 3.10+ and uses only standard libraries plus `fastapi`/`uvicorn` for the async HTTP server.
 
 ```bash
-cd server
-python controller.py
-# Enter bind address (default 0.0.0.0) and port (default 4444)
+python main.py
 ```
 
-### 3. Deploy & Run the Agent
+Upon launching, the tool will:
+- Detect your Local and Public IPs.
+- Prompt you for a `CALLBACK HOST` (e.g., your public IP, local IP, or an `ngrok` URL).
+- Prompt for a `LPORT` (default `8080`).
 
-Copy `generated_agent.py` to the target node and execute it:
+After configuration, the console will instantly output a `powershell.exe -Enc ...` payload string.
 
-```bash
-python generated_agent.py
-```
+### 2. Deploy the Agent
 
-The agent will connect back to the controller automatically. If the connection drops, it retries every 5 seconds.
+Copy the generated payload string and execute it directly in a PowerShell terminal on your target node. The agent is memory-resident, loops continuously to poll for tasks, and avoids writing any persistent scripts to disk (unless directed).
 
----
+### 3. Orchestrating Sessions
 
-## Controller Commands
+Once the agent calls back, you will see a check-in notification. Use the interactive registry shell to manage targets:
 
-| Command           | Description                              |
-|--------------------|------------------------------------------|
-| `list`            | Show all connected agents with IDs       |
-| `interact <id>`   | Open an interactive shell to an agent    |
-| `kill <id>`       | Disconnect a specific agent              |
-| `exit`            | Shut down the controller and all agents  |
+- `list-sessions` - View all connected targets, their IPs, IDs, and active status.
+- `connect <ID>` - Drop into an interactive shell for a specific agent (e.g., `connect SES-001`).
+- `session-stop <ID>` - Terminate the agent process on the remote machine and disconnect it.
+- `exit` - Shut down the server gracefully.
 
-Inside an `interact` session, type any shell command. The agent executes it and returns the output. Type `background` to return to the main menu.
-
----
-
-## How It Works
-
-1. **All data is Base64-encoded** before transmission and decoded on receipt — this ensures network transparency and prevents formatting issues with binary or multi-line output.
-2. **Newline (`\n`) is the message delimiter** — each message is a single Base64 string terminated by `\n`.
-3. **The Controller uses `asyncio`** for concurrent agent handling and runs the interactive CLI in a background thread.
-4. **The Tasking Agent uses `subprocess.run(shell=True)`** for Windows compatibility and captures both `stdout` and `stderr`.
+While interacting with a session (`PS C:\> ` prompt), you can issue normal PowerShell commands, or use built-in macros like:
+- `screenshot` - Captures and uploads a silent screenshot from the target.
+- `harvest-browsers` - Exfiltrates credentials, history, and wi-fi passwords.
+- `dump-os` / `dump-wifi` - Dumps intelligence via Discord webhook.
+- `session-exit` - Background this agent and return to the main `xploit>` registry prompt.
 
 ---
 
 ## Requirements
-
 - **Python 3.10+** (uses `match` type hints syntax)
-- No third-party dependencies — stdlib only (`asyncio`, `socket`, `subprocess`, `base64`, `argparse`)
+- `pip install uvicorn fastapi` 
+
+## Troubleshooting / Frequently Asked Questions
+
+**Q: I get errors about "v6 vs v8 discrepancy" or missing `X-Session-ID`?**
+**A:** In prior versions, the payload generation (v6) was separated into `generator/generate.py` and the server was a TCP monolithic socket wrapper in `server/controller.py`. **These legacy files have been deprecated.** Always use `main.py` which provides robust HTTP polling and `X-Session-ID` multiplexing. If you must generate a payload without starting the server, use `generator/generate.py` which has been updated to generate the V8 compatible payload.
+
+**Q: The agent doesn't connect. What gives?**
+**A:** Ensure your target can reach the CALLBACK URL you specified. If you are attacking over the internet, you must use something like `ngrok http 8080` and provide the ngrok URL (e.g., `https://random.ngrok-free.app`) as the CALLBACK HOST during generator startup.
 
 ---
 
